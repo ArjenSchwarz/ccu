@@ -29,14 +29,14 @@ references:
 
 ## Implementation
 
-- [ ] 4. Write tests for RenderDashboardCompact <!-- id:gbuct2e -->
+- [x] 4. Write tests for RenderDashboardCompact <!-- id:gbuct2e -->
   - Add TestRenderDashboardCompact to internal/ui/dashboard_test.go
   - Table-driven test cases: OAuth full line, JSONL without per-model breakdown, ShowWeekly=false hides weekly, >95% CRITICAL alert, >85% WARNING alert, expired session dimmed with (stale), nil session returns warning, no prediction omits segment
   - Blocked-by: gbuct2b (Add ViewModeCompact constant)
   - Stream: 1
   - References: internal/ui/dashboard_test.go, specs/compact-view/smolspec.md
 
-- [ ] 5. Implement RenderDashboardCompact function <!-- id:gbuct2f -->
+- [x] 5. Implement RenderDashboardCompact function <!-- id:gbuct2f -->
   - Add RenderDashboardCompact(data DashboardData) string to internal/ui/dashboard.go
   - Nil session check: return WarningStyle No active session found
   - Segment: Session % from OAuth FiveHour.Utilisation or JSONL cost-based %, coloured with GetPercentageStyle
@@ -54,7 +54,7 @@ references:
 
 ## Verification
 
-- [ ] 6. Verify all tests pass and lint clean <!-- id:gbuct2g -->
+- [x] 6. Verify all tests pass and lint clean <!-- id:gbuct2g -->
   - Run make test to verify all tests pass with race detection
   - Run make lint to verify no linting issues
   - Fix any issues found

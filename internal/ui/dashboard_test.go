@@ -1,12 +1,269 @@
 package ui
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
+	"github.com/sammcj/ccu/internal/models"
 	"github.com/sammcj/ccu/internal/oauth"
 	"github.com/stretchr/testify/assert"
 )
+
+// stripANSI removes ANSI escape sequences from a string for test assertions.
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
+func TestRenderDashboardCompact(t *testing.T) {
+	now := time.Now()
+	futureReset := now.Add(2 * time.Hour)
+	futureResetStr := futureReset.UTC().Format(time.RFC3339Nano)
+
+	baseConfig := &models.Config{
+		ShowWeekly: true,
+		Plan:       "max5",
+	}
+
+	baseLimits := models.Limits{
+		PlanName:     "Max5",
+		CostLimitUSD: 35.0,
+		MessageLimit: 1000,
+	}
+
+	activeSession := &models.SessionBlock{
+		StartTime: now.Add(-1 * time.Hour),
+		EndTime:   now.Add(4 * time.Hour),
+		IsActive:  true,
+		CostUSD:   5.0,
+		Entries: []models.UsageEntry{
+			{Model: "claude-sonnet-4", CostUSD: 3.0},
+			{Model: "claude-opus-4", CostUSD: 2.0},
+		},
+	}
+
+	tests := []struct {
+		name       string
+		data       DashboardData
+		contains   []string
+		notContain []string
+	}{
+		{
+			name: "OAuth full line with all segments",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData: &oauth.UsageData{
+					FiveHour: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 45.0,
+						ResetsAt:    futureResetStr,
+					},
+					SevenDay: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 62.0,
+					},
+					SevenDaySonnet: &struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 58.0,
+					},
+					SevenDayOpus: &struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    *string `json:"resets_at"`
+					}{
+						Utilisation: 71.0,
+					},
+				},
+			},
+			contains: []string{
+				"Session:", "45.0%",
+				"Weekly:", "62.0%",
+				"S:", "O:",
+				"/hr",
+				"Resets",
+			},
+		},
+		{
+			name: "JSONL fallback without per-model breakdown",
+			data: DashboardData{
+				Config:         baseConfig,
+				Limits:         baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData:      nil, // no OAuth
+				WeeklyUsage: models.WeeklyUsage{
+					SonnetHours: 3.0,
+					SonnetLimit: 10.0,
+					OpusHours:   1.0,
+					OpusLimit:   5.0,
+				},
+			},
+			contains: []string{
+				"Session:",
+				"Weekly:",
+				"/hr",
+				"Resets",
+			},
+			notContain: []string{
+				"S:", // no per-model breakdown without OAuth
+			},
+		},
+		{
+			name: "ShowWeekly=false hides weekly segment",
+			data: DashboardData{
+				Config: &models.Config{
+					ShowWeekly: false,
+					Plan:       "max5",
+				},
+				Limits:         baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData: &oauth.UsageData{
+					FiveHour: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 45.0,
+						ResetsAt:    futureResetStr,
+					},
+					SevenDay: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 62.0,
+					},
+				},
+			},
+			contains: []string{
+				"Session:", "45.0%",
+			},
+			notContain: []string{
+				"Weekly:",
+			},
+		},
+		{
+			name: ">95% session triggers CRITICAL alert",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData: &oauth.UsageData{
+					FiveHour: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 97.0,
+						ResetsAt:    futureResetStr,
+					},
+					SevenDay: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 50.0,
+					},
+				},
+			},
+			contains: []string{
+				"CRITICAL",
+			},
+		},
+		{
+			name: ">85% weekly triggers WARNING alert",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData: &oauth.UsageData{
+					FiveHour: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 50.0,
+						ResetsAt:    futureResetStr,
+					},
+					SevenDay: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 88.0,
+					},
+				},
+			},
+			contains: []string{
+				"WARNING",
+			},
+		},
+		{
+			name: "expired session dimmed with (stale)",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: &models.SessionBlock{
+					StartTime: now.Add(-6 * time.Hour),
+					EndTime:   now.Add(-1 * time.Hour),
+					IsActive:  false,
+					CostUSD:   5.0,
+				},
+				AllSessions: []models.SessionBlock{},
+			},
+			contains: []string{
+				"(stale)",
+			},
+		},
+		{
+			name: "nil session returns warning",
+			data: DashboardData{
+				Config:         baseConfig,
+				Limits:         baseLimits,
+				CurrentSession: nil,
+			},
+			contains: []string{
+				"No active session found",
+			},
+		},
+		{
+			name: "no prediction omits prediction segment",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: &models.SessionBlock{
+					StartTime: now.Add(-1 * time.Hour),
+					EndTime:   now.Add(4 * time.Hour),
+					IsActive:  true,
+					CostUSD:   0, // no cost = no burn rate = no prediction
+				},
+				AllSessions: []models.SessionBlock{},
+			},
+			notContain: []string{
+				"🔮",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := RenderDashboardCompact(tt.data)
+			stripped := stripANSI(result)
+
+			for _, s := range tt.contains {
+				assert.Contains(t, stripped, s, "expected output to contain %q", s)
+			}
+			for _, s := range tt.notContain {
+				assert.NotContains(t, stripped, s, "expected output NOT to contain %q", s)
+			}
+		})
+	}
+}
 
 // TestStaleUtilisationDetection tests that stale utilisation values are detected after session rollover
 func TestStaleUtilisationDetection(t *testing.T) {
