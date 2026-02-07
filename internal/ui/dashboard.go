@@ -1059,27 +1059,28 @@ func RenderDashboardCompact(data DashboardData) string {
 		fmt.Sprintf("Session: %s", GetPercentageStyle(sessionPercent).Render(fmt.Sprintf("%.1f%%", sessionPercent))),
 	}
 
-	// --- Weekly % ---
-	if data.Config.ShowWeekly {
-		var weeklyPercent float64
-		if data.OAuthData != nil {
-			weeklyPercent = data.OAuthData.SevenDay.Utilisation
-		} else {
-			// JSONL fallback: average of sonnet and opus hours-based percentages
-			count := 0
-			total := 0.0
-			if data.WeeklyUsage.SonnetLimit > 0 {
-				total += (data.WeeklyUsage.SonnetHours / data.WeeklyUsage.SonnetLimit) * 100
-				count++
-			}
-			if data.WeeklyUsage.OpusLimit > 0 {
-				total += (data.WeeklyUsage.OpusHours / data.WeeklyUsage.OpusLimit) * 100
-				count++
-			}
-			if count > 0 {
-				weeklyPercent = total / float64(count)
-			}
+	// --- Weekly % (computed early so alerts can use it too) ---
+	var weeklyPercent float64
+	if data.OAuthData != nil {
+		weeklyPercent = data.OAuthData.SevenDay.Utilisation
+	} else {
+		// JSONL fallback: average of sonnet and opus hours-based percentages
+		count := 0
+		total := 0.0
+		if data.WeeklyUsage.SonnetLimit > 0 {
+			total += (data.WeeklyUsage.SonnetHours / data.WeeklyUsage.SonnetLimit) * 100
+			count++
 		}
+		if data.WeeklyUsage.OpusLimit > 0 {
+			total += (data.WeeklyUsage.OpusHours / data.WeeklyUsage.OpusLimit) * 100
+			count++
+		}
+		if count > 0 {
+			weeklyPercent = total / float64(count)
+		}
+	}
+
+	if data.Config.ShowWeekly {
 		weeklyStr := fmt.Sprintf("Weekly: %s", GetPercentageStyle(weeklyPercent).Render(fmt.Sprintf("%.1f%%", weeklyPercent)))
 
 		// Per-model breakdown (OAuth only, multiple models)
@@ -1161,7 +1162,7 @@ func RenderDashboardCompact(data DashboardData) string {
 	line := strings.Join(segments, sep)
 
 	// --- Alerts (highest severity only) ---
-	alert := compactAlert(sessionPercent, data)
+	alert := compactAlert(sessionPercent, weeklyPercent, now, data)
 	if alert != "" {
 		line += sep + alert
 	}
@@ -1176,13 +1177,7 @@ func RenderDashboardCompact(data DashboardData) string {
 }
 
 // compactAlert returns the highest-severity alert string for compact view, or empty string.
-func compactAlert(sessionPercent float64, data DashboardData) string {
-	// Check weekly too
-	weeklyPercent := 0.0
-	if data.OAuthData != nil {
-		weeklyPercent = data.OAuthData.SevenDay.Utilisation
-	}
-
+func compactAlert(sessionPercent, weeklyPercent float64, now time.Time, data DashboardData) string {
 	maxPercent := sessionPercent
 	if weeklyPercent > maxPercent {
 		maxPercent = weeklyPercent
@@ -1196,7 +1191,6 @@ func compactAlert(sessionPercent float64, data DashboardData) string {
 	}
 
 	// Expiring: < 1hr left, < 75% used
-	now := time.Now()
 	var resetTime time.Time
 	if data.OAuthData != nil {
 		resetTime, _ = oauth.ParseResetTime(data.OAuthData.FiveHour.ResetsAt)

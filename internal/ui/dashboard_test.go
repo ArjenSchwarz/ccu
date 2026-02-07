@@ -232,6 +232,25 @@ func TestRenderDashboardCompact(t *testing.T) {
 			},
 		},
 		{
+			name: "JSONL weekly >95% triggers CRITICAL alert",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: activeSession,
+				AllSessions:    []models.SessionBlock{*activeSession},
+				OAuthData:      nil,
+				WeeklyUsage: models.WeeklyUsage{
+					SonnetHours: 9.8,
+					SonnetLimit: 10.0,
+					OpusHours:   4.9,
+					OpusLimit:   5.0,
+				},
+			},
+			contains: []string{
+				"CRITICAL",
+			},
+		},
+		{
 			name: "no prediction omits prediction segment",
 			data: DashboardData{
 				Config: baseConfig,
