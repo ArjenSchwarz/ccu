@@ -179,6 +179,16 @@ func (m AppModel) View() string {
 		content = ui.RenderDailyView(m.GetEntries(), m.width)
 	case models.ViewModeMonthly:
 		content = ui.RenderMonthlyView(m.GetEntries(), m.width)
+	case models.ViewModeCompact:
+		data := ui.DashboardData{
+			Config:         m.config,
+			Limits:         m.limits,
+			CurrentSession: m.currentSession,
+			AllSessions:    m.sessions,
+			WeeklyUsage:    m.weeklyUsage,
+			OAuthData:      m.oauthData,
+		}
+		content = ui.RenderDashboardCompact(data)
 	default:
 		// Create dashboard data
 		data := ui.DashboardData{

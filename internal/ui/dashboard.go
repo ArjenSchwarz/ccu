@@ -1031,3 +1031,12 @@ func calculateCostBurnRateFromSessions(blocks []models.SessionBlock, currentTime
 	// Divide by 60 to get cost per minute (matching token burn rate calculation)
 	return totalCost / 60.0
 }
+
+// RenderDashboardCompact renders a single-line compact dashboard view.
+// TODO: Full implementation in a later task.
+func RenderDashboardCompact(data DashboardData) string {
+	if data.CurrentSession == nil {
+		return WarningStyle.Render("No active session found")
+	}
+	return "compact view placeholder"
+}

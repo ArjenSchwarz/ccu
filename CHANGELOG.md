@@ -9,3 +9,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - Smolspec and task plan for compact single-line dashboard view mode (`--view compact`)
+- `ViewModeCompact` constant and `--view compact` CLI flag with validation
+- Compact view case in `View()` render switch with stub `RenderDashboardCompact`

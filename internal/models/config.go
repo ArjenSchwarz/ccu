@@ -34,6 +34,7 @@ const (
 	ViewModeRealtime ViewMode = "realtime"
 	ViewModeDaily    ViewMode = "daily"
 	ViewModeMonthly  ViewMode = "monthly"
+	ViewModeCompact  ViewMode = "compact"
 )
 
 // Theme represents the colour theme

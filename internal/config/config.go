@@ -23,7 +23,7 @@ func ParseFlags() (*models.Config, error) {
 
 	// Define flags
 	plan := flag.String("plan", "max5", "Plan type: pro, max5, max20, custom")
-	viewMode := flag.String("view", "realtime", "View mode: realtime, daily, monthly")
+	viewMode := flag.String("view", "realtime", "View mode: realtime, daily, monthly, compact")
 	reportMode := flag.String("report", "", "Generate static report to stdout: daily, weekly, monthly (bypasses TUI)")
 	refreshRate := flag.Int("refresh", 30, "Refresh rate in seconds (1-60, default 30 for JSONL, 60 for OAuth)")
 	hoursBack := flag.Int("hours", 24, "Hours of history to load")
@@ -83,10 +83,10 @@ func ParseFlags() (*models.Config, error) {
 
 	// Validate and set view mode
 	switch *viewMode {
-	case "realtime", "daily", "monthly":
+	case "realtime", "daily", "monthly", "compact":
 		config.ViewMode = models.ViewMode(*viewMode)
 	default:
-		return nil, fmt.Errorf("invalid view mode: %s (must be realtime, daily, or monthly)", *viewMode)
+		return nil, fmt.Errorf("invalid view mode: %s (must be realtime, daily, monthly, or compact)", *viewMode)
 	}
 
 	// Validate and set report mode
@@ -151,6 +151,7 @@ func printHelp() {
 	fmt.Println("  ccu                                    # Run with default settings (Max5 plan)")
 	fmt.Println("  ccu -plan=pro                          # Use Pro plan limits")
 	fmt.Println("  ccu -view=daily                        # Show daily aggregation view (TUI)")
+	fmt.Println("  ccu -view=compact                      # Single-line compact dashboard")
 	fmt.Println("  ccu -report=monthly                    # Print monthly usage report to stdout")
 	fmt.Println("  ccu -report=weekly                     # Print weekly usage report to stdout")
 	fmt.Println("  ccu -report=daily -hours=90           # Print last 90 days of daily usage")

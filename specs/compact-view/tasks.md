@@ -6,12 +6,12 @@ references:
 
 ## Plumbing
 
-- [ ] 1. Add ViewModeCompact constant <!-- id:gbuct2b -->
+- [x] 1. Add ViewModeCompact constant <!-- id:gbuct2b -->
   - Add ViewModeCompact ViewMode = compact to the ViewMode enum in internal/models/config.go
   - Stream: 1
   - References: internal/models/config.go, specs/compact-view/smolspec.md
 
-- [ ] 2. Add compact to CLI flag validation <!-- id:gbuct2c -->
+- [x] 2. Add compact to CLI flag validation <!-- id:gbuct2c -->
   - Add compact to the view mode switch case in internal/config/config.go
   - Update the error message to include compact as valid option
   - Update help text for --view flag
@@ -19,7 +19,7 @@ references:
   - Stream: 1
   - References: internal/config/config.go
 
-- [ ] 3. Add compact case to View() render switch <!-- id:gbuct2d -->
+- [x] 3. Add compact case to View() render switch <!-- id:gbuct2d -->
   - Add case models.ViewModeCompact in the View() method in internal/app/app.go
   - Build DashboardData and call ui.RenderDashboardCompact(data)
   - Same data assembly as the realtime default case
