@@ -1042,48 +1042,20 @@ func RenderDashboardCompact(data DashboardData) string {
 	now := time.Now()
 	sep := lipgloss.NewStyle().Foreground(ColorMuted).Render(" | ")
 
-	// Determine if session has expired (stale data)
 	isStale := data.CurrentSession.EndTime.Before(now) && !data.CurrentSession.IsActive
+	sessionPercent := compactSessionPercent(data)
+	weeklyPercent := compactWeeklyPercent(data)
+	costBurnRate := calculateCostBurnRateFromSessions(data.AllSessions, now)
+	resetTime := compactResetTime(data, now)
 
-	// --- Session % ---
-	var sessionPercent float64
-	if data.OAuthData != nil {
-		sessionPercent = data.OAuthData.FiveHour.Utilisation
-	} else if data.Limits.CostLimitUSD > 0 {
-		sessionPercent = (data.CurrentSession.CostUSD / data.Limits.CostLimitUSD) * 100
-		if sessionPercent > 100 {
-			sessionPercent = 100
-		}
-	}
-	segments := []string{
+	segments := make([]string, 0, 6)
+	segments = append(segments,
 		fmt.Sprintf("Session: %s", GetPercentageStyle(sessionPercent).Render(fmt.Sprintf("%.1f%%", sessionPercent))),
-	}
-
-	// --- Weekly % (computed early so alerts can use it too) ---
-	var weeklyPercent float64
-	if data.OAuthData != nil {
-		weeklyPercent = data.OAuthData.SevenDay.Utilisation
-	} else {
-		// JSONL fallback: average of sonnet and opus hours-based percentages
-		count := 0
-		total := 0.0
-		if data.WeeklyUsage.SonnetLimit > 0 {
-			total += (data.WeeklyUsage.SonnetHours / data.WeeklyUsage.SonnetLimit) * 100
-			count++
-		}
-		if data.WeeklyUsage.OpusLimit > 0 {
-			total += (data.WeeklyUsage.OpusHours / data.WeeklyUsage.OpusLimit) * 100
-			count++
-		}
-		if count > 0 {
-			weeklyPercent = total / float64(count)
-		}
-	}
+	)
 
 	if data.Config.ShowWeekly {
 		weeklyStr := fmt.Sprintf("Weekly: %s", GetPercentageStyle(weeklyPercent).Render(fmt.Sprintf("%.1f%%", weeklyPercent)))
 
-		// Per-model breakdown (OAuth only, multiple models)
 		if data.OAuthData != nil && data.OAuthData.SevenDaySonnet != nil && data.OAuthData.SevenDayOpus != nil {
 			sonnetStyle := GetModelStyle("sonnet")
 			opusStyle := GetModelStyle("opus")
@@ -1095,11 +1067,7 @@ func RenderDashboardCompact(data DashboardData) string {
 		segments = append(segments, weeklyStr)
 	}
 
-	// --- Burn rate $/hr ---
-	costBurnRate := calculateCostBurnRateFromSessions(data.AllSessions, now)
 	costPerHour := costBurnRate * 60.0
-
-	// Colour: green-to-red where 100% = CostLimitUSD / 5h
 	burnPercent := 0.0
 	if data.Limits.CostLimitUSD > 0 {
 		maxCostPerHour := data.Limits.CostLimitUSD / 5.0
@@ -1114,60 +1082,21 @@ func RenderDashboardCompact(data DashboardData) string {
 		GetPercentageStyle(burnPercent).Render(fmt.Sprintf("$%.2f/hr", costPerHour)),
 	)
 
-	// --- Resets time ---
-	var resetTime time.Time
-	if data.OAuthData != nil {
-		resetTime, _ = oauth.ParseResetTime(data.OAuthData.FiveHour.ResetsAt)
-		if !resetTime.After(now) {
-			resetTime = resetTime.Add(5 * time.Hour)
-		}
-	} else {
-		resetTime = data.CurrentSession.EndTime
-	}
 	whiteStyle := lipgloss.NewStyle().Foreground(ColorWhite)
 	segments = append(segments,
 		whiteStyle.Render(fmt.Sprintf("Resets %s", resetTime.Local().Format("3:04 PM"))),
 	)
 
-	// --- Prediction ---
-	if costBurnRate > 0 && data.CurrentSession.IsActive {
-		var costRemaining float64
-		if data.OAuthData != nil {
-			costUsed := (sessionPercent / 100.0) * data.Limits.CostLimitUSD
-			costRemaining = data.Limits.CostLimitUSD - costUsed
-		} else {
-			costRemaining = data.Limits.CostLimitUSD - data.CurrentSession.CostUSD
-		}
-
-		if costRemaining > 0 {
-			costDepletion := analysis.PredictCostDepletion(costBurnRate, costRemaining, now)
-			if !costDepletion.IsZero() {
-				timeUntil := costDepletion.Sub(now)
-				var predStyle lipgloss.Style
-				switch {
-				case timeUntil <= 10*time.Minute:
-					predStyle = lipgloss.NewStyle().Foreground(ColorDanger)
-				case timeUntil <= 30*time.Minute:
-					predStyle = lipgloss.NewStyle().Foreground(ColorPrimary)
-				default:
-					predStyle = lipgloss.NewStyle().Foreground(ColorSuccess)
-				}
-				segments = append(segments,
-					predStyle.Render(fmt.Sprintf("🔮 ~%s", costDepletion.Local().Format("3:04 PM"))),
-				)
-			}
-		}
+	if pred := compactPredictionSegment(data, now, sessionPercent, costBurnRate); pred != "" {
+		segments = append(segments, pred)
 	}
 
 	line := strings.Join(segments, sep)
 
-	// --- Alerts (highest severity only) ---
-	alert := compactAlert(sessionPercent, weeklyPercent, now, data)
-	if alert != "" {
+	if alert := compactAlertSegment(sessionPercent, weeklyPercent, now, resetTime); alert != "" {
 		line += sep + alert
 	}
 
-	// --- Stale data ---
 	if isStale {
 		dimStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
 		line = dimStyle.Render(line) + " " + dimStyle.Render("(stale)")
@@ -1176,8 +1105,119 @@ func RenderDashboardCompact(data DashboardData) string {
 	return line
 }
 
-// compactAlert returns the highest-severity alert string for compact view, or empty string.
-func compactAlert(sessionPercent, weeklyPercent float64, now time.Time, data DashboardData) string {
+// compactSessionPercent returns the session usage percentage, clamped to [0, 100].
+func compactSessionPercent(data DashboardData) float64 {
+	if data.OAuthData != nil {
+		if data.OAuthData.FiveHour.Utilisation < 0 {
+			return 0
+		}
+		if data.OAuthData.FiveHour.Utilisation > 100 {
+			return 100
+		}
+		return data.OAuthData.FiveHour.Utilisation
+	}
+
+	if data.Limits.CostLimitUSD <= 0 {
+		return 0
+	}
+
+	percent := (data.CurrentSession.CostUSD / data.Limits.CostLimitUSD) * 100
+	if percent < 0 {
+		return 0
+	}
+	if percent > 100 {
+		return 100
+	}
+	return percent
+}
+
+// compactWeeklyPercent returns the weekly usage percentage, clamped to [0, 100].
+// Computed unconditionally so alerts can use the value regardless of ShowWeekly.
+func compactWeeklyPercent(data DashboardData) float64 {
+	if data.OAuthData != nil {
+		p := data.OAuthData.SevenDay.Utilisation
+		if p < 0 {
+			return 0
+		}
+		if p > 100 {
+			return 100
+		}
+		return p
+	}
+
+	// JSONL fallback: average of sonnet and opus hours-based percentages
+	count := 0
+	total := 0.0
+	if data.WeeklyUsage.SonnetLimit > 0 {
+		total += (data.WeeklyUsage.SonnetHours / data.WeeklyUsage.SonnetLimit) * 100
+		count++
+	}
+	if data.WeeklyUsage.OpusLimit > 0 {
+		total += (data.WeeklyUsage.OpusHours / data.WeeklyUsage.OpusLimit) * 100
+		count++
+	}
+	if count > 0 {
+		p := total / float64(count)
+		if p < 0 {
+			return 0
+		}
+		return p
+	}
+	return 0
+}
+
+// compactResetTime returns the session reset time, conditionally adjusting
+// past OAuth reset times forward by 5 hours to account for session rollover.
+func compactResetTime(data DashboardData, now time.Time) time.Time {
+	if data.OAuthData != nil {
+		resetTime, _ := oauth.ParseResetTime(data.OAuthData.FiveHour.ResetsAt)
+		if !resetTime.After(now) {
+			resetTime = resetTime.Add(5 * time.Hour)
+		}
+		return resetTime
+	}
+	return data.CurrentSession.EndTime
+}
+
+// compactPredictionSegment returns a colored prediction string like "🔮 ~3:04 PM",
+// or empty string if prediction is not applicable.
+func compactPredictionSegment(data DashboardData, now time.Time, sessionPercent, costBurnRate float64) string {
+	if costBurnRate <= 0 || !data.CurrentSession.IsActive {
+		return ""
+	}
+
+	var costRemaining float64
+	if data.OAuthData != nil {
+		costUsed := (sessionPercent / 100.0) * data.Limits.CostLimitUSD
+		costRemaining = data.Limits.CostLimitUSD - costUsed
+	} else {
+		costRemaining = data.Limits.CostLimitUSD - data.CurrentSession.CostUSD
+	}
+
+	if costRemaining <= 0 {
+		return ""
+	}
+
+	costDepletion := analysis.PredictCostDepletion(costBurnRate, costRemaining, now)
+	if costDepletion.IsZero() {
+		return ""
+	}
+
+	timeUntil := costDepletion.Sub(now)
+	var predStyle lipgloss.Style
+	switch {
+	case timeUntil <= 10*time.Minute:
+		predStyle = lipgloss.NewStyle().Foreground(ColorDanger)
+	case timeUntil <= 30*time.Minute:
+		predStyle = lipgloss.NewStyle().Foreground(ColorPrimary)
+	default:
+		predStyle = lipgloss.NewStyle().Foreground(ColorSuccess)
+	}
+	return predStyle.Render(fmt.Sprintf("🔮 ~%s", costDepletion.Local().Format("3:04 PM")))
+}
+
+// compactAlertSegment returns the highest-severity alert string, or empty string.
+func compactAlertSegment(sessionPercent, weeklyPercent float64, now time.Time, resetTime time.Time) string {
 	maxPercent := sessionPercent
 	if weeklyPercent > maxPercent {
 		maxPercent = weeklyPercent
@@ -1188,17 +1228,6 @@ func compactAlert(sessionPercent, weeklyPercent float64, now time.Time, data Das
 	}
 	if maxPercent > 85 {
 		return lipgloss.NewStyle().Foreground(ColorWarning).Render("⚠️ WARNING")
-	}
-
-	// Expiring: < 1hr left, < 75% used
-	var resetTime time.Time
-	if data.OAuthData != nil {
-		resetTime, _ = oauth.ParseResetTime(data.OAuthData.FiveHour.ResetsAt)
-		if !resetTime.After(now) {
-			resetTime = resetTime.Add(5 * time.Hour)
-		}
-	} else if data.CurrentSession != nil {
-		resetTime = data.CurrentSession.EndTime
 	}
 
 	if !resetTime.IsZero() {

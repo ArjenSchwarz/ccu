@@ -267,6 +267,42 @@ func TestRenderDashboardCompact(t *testing.T) {
 				"🔮",
 			},
 		},
+		{
+			name: "expiring alert under one hour and low utilisation",
+			data: DashboardData{
+				Config: baseConfig,
+				Limits: baseLimits,
+				CurrentSession: &models.SessionBlock{
+					StartTime: now.Add(-4 * time.Hour),
+					EndTime:   now.Add(20 * time.Minute),
+					IsActive:  true,
+					CostUSD:   5.0,
+				},
+				AllSessions: []models.SessionBlock{},
+				OAuthData: &oauth.UsageData{
+					FiveHour: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 30.0,
+						ResetsAt:    now.Add(-4 * time.Hour).UTC().Format(time.RFC3339Nano),
+					},
+					SevenDay: struct {
+						Utilisation float64 `json:"utilization"`
+						ResetsAt    string  `json:"resets_at"`
+					}{
+						Utilisation: 40.0,
+					},
+				},
+			},
+			contains: []string{
+				"expiring",
+			},
+			notContain: []string{
+				"CRITICAL",
+				"WARNING",
+			},
+		},
 	}
 
 	for _, tt := range tests {
