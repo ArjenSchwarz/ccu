@@ -8,20 +8,19 @@ CCU (Claude Code Usage Monitor) now has a new way to display your usage informat
 Instead of running `ccu` and seeing a full dashboard, you can run `ccu -view=compact` and see something like:
 
 ```
-Session: 45.0% | Weekly: 62.0% (S:58% O:71%) | $2.10/hr | Resets 3:42 PM | 🔮 ~2:15 PM
+Session: 45% → 5PM (🔮 ~2:15PM) | Weekly: 62% S:88h left → THU 10PM | $2.10/hr
 ```
 
-This is useful when you want to keep CCU visible in a small terminal pane or tmux split without it taking up much space.
+Related information is grouped together — session data in one segment, weekly data in another — rather than scattered across separate pipe-delimited fields.
 
 ### Why It Matters
-Users who monitor their Claude usage while working want a glanceable summary. A full dashboard is too large for a small side panel. The compact view gives you the same essential information — session usage, weekly usage, burn rate, reset time, and cost depletion prediction — in a single line.
+Users who monitor their Claude usage while working want a glanceable summary. A full dashboard is too large for a small side panel. The compact view gives you the same essential information in a single line.
 
 ### Key Concepts
-- **Session %**: How much of your current 5-hour usage window you've consumed
-- **Weekly %**: How much of your weekly usage allocation has been used
+- **Session segment**: Usage percentage, reset time (→), and cost depletion prediction (🔮) grouped together
+- **Weekly segment**: All-models percentage, Sonnet hours remaining, and either weekly reset time (→) or weekly depletion prediction (🔮)
 - **Burn rate ($/hr)**: How fast you're spending money right now
-- **Reset time**: When your current session window resets
-- **Prediction (🔮)**: When you'll likely run out of budget at your current pace
+- **Prediction (🔮)**: When you'll likely run out of budget at your current pace. Session prediction is parenthetical; weekly prediction only appears when usage will hit the limit before rollover
 - **Alerts**: Warning indicators that appear when usage is dangerously high (>85%) or critical (>95%)
 
 ---
@@ -36,16 +35,18 @@ The implementation touches 5 source files across 3 packages, plus spec/task docu
 | `internal/models/config.go` | Added `ViewModeCompact` constant |
 | `internal/config/config.go` | Added `"compact"` to CLI flag validation, help text, error messages |
 | `internal/app/app.go` | Added `case models.ViewModeCompact` in `View()` render switch |
-| `internal/ui/dashboard.go` | Added `RenderDashboardCompact()` and `compactAlert()` functions |
-| `internal/ui/dashboard_test.go` | Added 9 table-driven test cases |
+| `internal/ui/dashboard.go` | Added `RenderDashboardCompact()` with grouped segments, weekly prediction, formatting helpers |
+| `internal/ui/dashboard_test.go` | 21 test cases covering rendering, formatting helpers, weekly prediction scenarios |
 
 ### Implementation Approach
 The compact view follows the same data flow as the existing realtime dashboard: `DashboardData` is assembled in `app.go` and passed to a render function in `ui/`. The new `RenderDashboardCompact` function builds an array of styled string segments and joins them with a muted pipe separator.
 
 Key design choices:
-- **Reuses existing infrastructure**: `DashboardData`, `GetPercentageStyle()`, `GetModelStyle()`, `calculateCostBurnRateFromSessions()`, `PredictCostDepletion()` — no new types or styles needed
+- **Grouped segments**: Related data is co-located (session % + reset + prediction in one segment, weekly % + sonnet hours + weekly reset/prediction in another) rather than scattered
+- **Reuses existing infrastructure**: `DashboardData`, `GetPercentageStyle()`, `GetModelStyle()`, `calculateCostBurnRateFromSessions()`, `PredictCostDepletion()`, `PredictWeeklyDepletion()` — no new types or styles needed
 - **Dual data source support**: Each segment checks for OAuth data first, then falls back to JSONL-derived values (same pattern as the full dashboard)
-- **Alert logic extracted**: `compactAlert()` is a separate function that returns the highest-severity alert string, keeping the main render function linear
+- **Weekly prediction**: Shows depletion time (🔮) when usage will hit the weekly limit before rollover, otherwise shows the scheduled reset time (→)
+- **Alert logic extracted**: `compactAlertSegment()` is a separate function that returns the highest-severity alert string, keeping the main render function linear
 
 ### Trade-offs
 - **No keyboard toggle**: Compact mode is CLI-flag only (`--view compact`). Adding runtime switching would require Bubbletea key handling changes for minimal benefit since compact users likely always want compact.
@@ -57,18 +58,15 @@ Key design choices:
 ## Expert Level
 
 ### Technical Deep Dive
-The render function (`dashboard.go:1037-1176`) follows a segment-accumulation pattern:
+The render function follows a segment-accumulation pattern with 3 grouped segments:
 
-1. **Session %** — OAuth `FiveHour.Utilisation` or cost-based fallback `(CostUSD / CostLimitUSD) * 100`, capped at 100%
-2. **Weekly %** — Computed early (before the ShowWeekly guard) so it's available for both the display segment and the alert function. JSONL fallback averages per-model hours-based percentages.
-3. **Per-model breakdown** — Only shown when both `SevenDaySonnet` and `SevenDayOpus` are non-nil (OAuth only).
-4. **Burn rate** — Uses `calculateCostBurnRateFromSessions()` (tokens/minute cost), converted to $/hr. The colour gradient maps to `CostLimitUSD / 5h` as 100%.
-5. **Reset time** — OAuth: `ParseResetTime()` + 5h if in past. JSONL: session `EndTime`.
-6. **Prediction** — Only rendered when `costBurnRate > 0` and session is active. Uses `PredictCostDepletion()` from the analysis package.
+1. **Session segment** — `Session: 45% → 5PM (🔮 ~2:15PM)` — groups session percentage (`compactSessionPercent`), session reset time (`compactResetTime` with `formatCompactTime`), and session cost depletion prediction (`compactSessionPrediction`). Prediction is parenthetical and only shown when burn rate > 0 and session is active.
+2. **Weekly segment** — `Weekly: 62% S:88h left → THU 10PM` — groups all-models percentage (`compactWeeklyPercent`), Sonnet hours remaining (`compactSonnetHoursRemaining` with `formatHoursRemaining`), and either weekly reset time or weekly depletion prediction (`compactWeeklySegment` using `PredictWeeklyDepletion`). Weekly prediction only shown when `WillHitLimit` is true; otherwise shows reset time with `→`.
+3. **Burn rate** — `$2.10/hr` — colour gradient maps to `CostLimitUSD / 5h` as 100%.
 
-Alert severity cascade: CRITICAL (>95%) > WARNING (>85%) > expiring (<1hr left, <75% used). Only the highest fires.
+Helper functions for compact time formatting: `formatCompactTime` (`5PM`/`2:15PM`), `formatCompactDayTime` (`WED 4PM`/`WED 4:30PM`), `formatHoursRemaining` (`42h`/`4.5h`/`45m`/`<1m`).
 
-The `compactAlert` function receives pre-computed `weeklyPercent` and `now` to avoid recomputing weekly percentage from data sources (which was a bug in the initial implementation — JSONL weekly data was ignored in alerts) and to use a consistent time reference.
+Alert severity cascade: CRITICAL (>95%) > WARNING (>85%) > expiring (<1hr left, <75% used). Only the highest fires. Weekly prediction colour is never green (red <12h, orange otherwise) since predicting limit depletion is always a concern.
 
 ### Architecture Impact
 - **Zero new dependencies**: No new packages, types, or styles introduced
@@ -83,16 +81,12 @@ The `compactAlert` function receives pre-computed `weeklyPercent` and `now` to a
 ## Completeness Assessment
 
 ### Fully Implemented
-- ViewModeCompact constant and CLI plumbing (tasks 1-3)
-- All 6 spec segments: session %, weekly %, per-model breakdown, burn rate, reset time, prediction
+- ViewModeCompact constant and CLI plumbing
+- 3 grouped segments: session (% + reset + prediction), weekly (% + sonnet hours + reset/prediction), burn rate
+- Weekly depletion prediction via `PredictWeeklyDepletion()`
+- Sonnet hours remaining from OAuth (`SevenDaySonnet.Utilisation`) or JSONL fallback
+- Compact time formatting (`5PM`, `WED 4PM`)
 - Alert system: CRITICAL, WARNING, expiring with correct severity cascade
 - Stale data detection and dimming
 - Nil session fallback
-- Muted pipe separators
-- 9 table-driven test cases covering all spec scenarios plus JSONL weekly alert regression
-
-### Partially Implemented
-- None identified
-
-### Missing
-- None identified. All requirements from the smolspec are addressed.
+- 21 test cases covering rendering, formatting helpers, and weekly prediction scenarios

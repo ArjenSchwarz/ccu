@@ -49,6 +49,7 @@ ccu -plan=max20
 ccu -plan=custom -custom-tokens=50000 -custom-cost=25 -custom-messages=500
 
 # Interactive view modes (TUI)
+ccu -view=compact  # Single-line compact view (ideal for small panes/tmux splits)
 ccu -view=daily    # Daily aggregation
 ccu -view=monthly  # Monthly aggregation
 
@@ -68,7 +69,7 @@ ccu -hours=48      # Last 48 hours
 ### Command-Line Flags
 
 - `-plan` - Plan type: `pro`, `max5`, `max20`, `custom` (default: `max5`)
-- `-view` - View mode: `realtime`, `daily`, `monthly` (default: `realtime`)
+- `-view` - View mode: `realtime`, `compact`, `daily`, `monthly` (default: `realtime`)
 - `-report` - Generate static report to stdout: `daily`, `weekly`, `monthly` (bypasses TUI)
 - `-refresh` - UI refresh rate in seconds, 1-60 (default: `5`). Note: OAuth data is cached for 60 seconds regardless of UI refresh rate
 - `-hours` - Hours of history to load from JSONL files (default: `24`, only used in fallback mode)

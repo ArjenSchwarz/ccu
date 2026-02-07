@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/sammcj/ccu/internal/models"
 	"github.com/sammcj/ccu/internal/oauth"
 	"github.com/stretchr/testify/assert"
@@ -68,6 +69,7 @@ func TestRenderDashboardCompact(t *testing.T) {
 						ResetsAt    string  `json:"resets_at"`
 					}{
 						Utilisation: 62.0,
+						ResetsAt:    now.Add(5 * 24 * time.Hour).UTC().Format(time.RFC3339Nano),
 					},
 					SevenDaySonnet: &struct {
 						Utilisation float64 `json:"utilization"`
@@ -75,24 +77,21 @@ func TestRenderDashboardCompact(t *testing.T) {
 					}{
 						Utilisation: 58.0,
 					},
-					SevenDayOpus: &struct {
-						Utilisation float64 `json:"utilization"`
-						ResetsAt    *string `json:"resets_at"`
-					}{
-						Utilisation: 71.0,
-					},
 				},
 			},
 			contains: []string{
-				"Session:", "45.0%",
-				"Weekly:", "62.0%",
-				"S:", "O:",
+				"Session:", "45%",
+				"→",
+				"Weekly:", "62%",
+				"S:", "left",
 				"/hr",
-				"Resets",
+			},
+			notContain: []string{
+				"O:", // no Opus in weekly
 			},
 		},
 		{
-			name: "JSONL fallback without per-model breakdown",
+			name: "JSONL fallback with sonnet hours remaining",
 			data: DashboardData{
 				Config:         baseConfig,
 				Limits:         baseLimits,
@@ -101,19 +100,15 @@ func TestRenderDashboardCompact(t *testing.T) {
 				OAuthData:      nil, // no OAuth
 				WeeklyUsage: models.WeeklyUsage{
 					SonnetHours: 3.0,
-					SonnetLimit: 10.0,
-					OpusHours:   1.0,
-					OpusLimit:   5.0,
+					SonnetLimit: 210.0, // Max5 sonnet limit
 				},
 			},
 			contains: []string{
 				"Session:",
 				"Weekly:",
+				"S:", "left", // sonnet hours remaining from JSONL
 				"/hr",
-				"Resets",
-			},
-			notContain: []string{
-				"S:", // no per-model breakdown without OAuth
+				"→",
 			},
 		},
 		{
@@ -143,7 +138,7 @@ func TestRenderDashboardCompact(t *testing.T) {
 				},
 			},
 			contains: []string{
-				"Session:", "45.0%",
+				"Session:", "45%",
 			},
 			notContain: []string{
 				"Weekly:",
@@ -242,8 +237,6 @@ func TestRenderDashboardCompact(t *testing.T) {
 				WeeklyUsage: models.WeeklyUsage{
 					SonnetHours: 9.8,
 					SonnetLimit: 10.0,
-					OpusHours:   4.9,
-					OpusLimit:   5.0,
 				},
 			},
 			contains: []string{
@@ -318,6 +311,148 @@ func TestRenderDashboardCompact(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFormatHoursRemaining(t *testing.T) {
+	tests := map[string]struct {
+		hours    float64
+		expected string
+	}{
+		"large hours":     {hours: 180, expected: "180h"},
+		"medium hours":    {hours: 42.7, expected: "43h"},
+		"small hours":     {hours: 4.5, expected: "4.5h"},
+		"whole hours 1-9": {hours: 3.0, expected: "3h"},
+		"just over 1h":    {hours: 1.2, expected: "1.2h"},
+		"minutes":         {hours: 0.75, expected: "45m"},
+		"few minutes":     {hours: 0.083, expected: "4m"},
+		"less than 1m":    {hours: 0.001, expected: "<1m"},
+		"zero":            {hours: 0, expected: "<1m"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := formatHoursRemaining(tc.hours)
+			assert.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+func TestFormatCompactTime(t *testing.T) {
+	tests := map[string]struct {
+		time     time.Time
+		expected string
+	}{
+		"on the hour":    {time: time.Date(2025, 1, 1, 17, 0, 0, 0, time.Local), expected: "5PM"},
+		"with minutes":   {time: time.Date(2025, 1, 1, 14, 15, 0, 0, time.Local), expected: "2:15PM"},
+		"morning":        {time: time.Date(2025, 1, 1, 9, 0, 0, 0, time.Local), expected: "9AM"},
+		"morning+min":    {time: time.Date(2025, 1, 1, 9, 30, 0, 0, time.Local), expected: "9:30AM"},
+		"noon":           {time: time.Date(2025, 1, 1, 12, 0, 0, 0, time.Local), expected: "12PM"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := formatCompactTime(tc.time)
+			assert.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+func TestFormatCompactDayTime(t *testing.T) {
+	tests := map[string]struct {
+		time     time.Time
+		expected string
+	}{
+		"weekday on hour":   {time: time.Date(2025, 1, 2, 22, 0, 0, 0, time.Local), expected: "THU 10PM"},
+		"weekday with min":  {time: time.Date(2025, 1, 1, 16, 30, 0, 0, time.Local), expected: "WED 4:30PM"},
+		"weekend":           {time: time.Date(2025, 1, 4, 15, 0, 0, 0, time.Local), expected: "SAT 3PM"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := formatCompactDayTime(tc.time)
+			assert.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+func TestCompactWeeklySegmentWithPrediction(t *testing.T) {
+	now := time.Now()
+	weeklyResetTime := now.Add(3 * 24 * time.Hour) // resets in 3 days
+
+	// High utilisation that will hit limit before reset
+	data := DashboardData{
+		Config: &models.Config{ShowWeekly: true, Plan: "max5"},
+		Limits: models.Limits{PlanName: "max5", CostLimitUSD: 35.0},
+		CurrentSession: &models.SessionBlock{
+			StartTime: now.Add(-1 * time.Hour),
+			EndTime:   now.Add(4 * time.Hour),
+			IsActive:  true,
+		},
+		OAuthData: &oauth.UsageData{
+			FiveHour: struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 30.0, ResetsAt: now.Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)},
+			SevenDay: struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 85.0, ResetsAt: weeklyResetTime.UTC().Format(time.RFC3339Nano)},
+			SevenDaySonnet: &struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 80.0},
+		},
+	}
+
+	whiteStyle := lipgloss.NewStyle().Foreground(ColorWhite)
+	result := compactWeeklySegment(data, now, whiteStyle)
+	stripped := stripANSI(result)
+
+	assert.Contains(t, stripped, "Weekly: 85%")
+	assert.Contains(t, stripped, "S:")
+	assert.Contains(t, stripped, "left")
+	// At 85% utilisation with 3 days to reset, prediction should show
+	assert.Contains(t, stripped, "🔮")
+}
+
+func TestCompactWeeklySegmentWithResetTime(t *testing.T) {
+	now := time.Now()
+	weeklyResetTime := now.Add(5 * 24 * time.Hour) // resets in 5 days
+
+	// Low utilisation — won't hit limit, should show reset time
+	data := DashboardData{
+		Config: &models.Config{ShowWeekly: true, Plan: "max5"},
+		Limits: models.Limits{PlanName: "max5", CostLimitUSD: 35.0},
+		CurrentSession: &models.SessionBlock{
+			StartTime: now.Add(-1 * time.Hour),
+			EndTime:   now.Add(4 * time.Hour),
+			IsActive:  true,
+		},
+		OAuthData: &oauth.UsageData{
+			FiveHour: struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 30.0, ResetsAt: now.Add(2 * time.Hour).UTC().Format(time.RFC3339Nano)},
+			SevenDay: struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 20.0, ResetsAt: weeklyResetTime.UTC().Format(time.RFC3339Nano)},
+			SevenDaySonnet: &struct {
+				Utilisation float64 `json:"utilization"`
+				ResetsAt    string  `json:"resets_at"`
+			}{Utilisation: 15.0},
+		},
+	}
+
+	whiteStyle := lipgloss.NewStyle().Foreground(ColorWhite)
+	result := compactWeeklySegment(data, now, whiteStyle)
+	stripped := stripANSI(result)
+
+	assert.Contains(t, stripped, "Weekly: 20%")
+	assert.Contains(t, stripped, "S:")
+	assert.Contains(t, stripped, "left")
+	assert.Contains(t, stripped, "→") // reset time arrow, not prediction
+	assert.NotContains(t, stripped, "🔮")
 }
 
 // TestStaleUtilisationDetection tests that stale utilisation values are detected after session rollover

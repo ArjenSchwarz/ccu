@@ -1033,7 +1033,7 @@ func calculateCostBurnRateFromSessions(blocks []models.SessionBlock, currentTime
 }
 
 // RenderDashboardCompact renders a single-line compact dashboard view.
-// Format: Session: 45% | Weekly: 62% (S:58% O:71%) | $2.10/hr | Resets 3:42 PM | 🔮 ~2:15 PM
+// Format: Session: 45% → 5PM (🔮 ~2:15PM) | Weekly: 62% S:42h left → THU 10PM | $2.10/hr
 func RenderDashboardCompact(data DashboardData) string {
 	if data.CurrentSession == nil {
 		return WarningStyle.Render("No active session found")
@@ -1046,54 +1046,44 @@ func RenderDashboardCompact(data DashboardData) string {
 	sessionPercent := compactSessionPercent(data)
 	weeklyPercent := compactWeeklyPercent(data)
 	costBurnRate := calculateCostBurnRateFromSessions(data.AllSessions, now)
-	resetTime := compactResetTime(data, now)
+	sessionResetTime := compactResetTime(data, now)
 
-	segments := make([]string, 0, 6)
-	segments = append(segments,
-		fmt.Sprintf("Session: %s", GetPercentageStyle(sessionPercent).Render(fmt.Sprintf("%.1f%%", sessionPercent))),
+	whiteStyle := lipgloss.NewStyle().Foreground(ColorWhite)
+	segments := make([]string, 0, 4)
+
+	// Session segment: "Session: 45% → 5PM (🔮 ~2:15PM)"
+	sessionStr := fmt.Sprintf("Session: %s %s",
+		GetPercentageStyle(sessionPercent).Render(fmt.Sprintf("%.0f%%", sessionPercent)),
+		whiteStyle.Render("→ "+formatCompactTime(sessionResetTime)),
 	)
+	if pred := compactSessionPrediction(data, now, sessionPercent, costBurnRate); pred != "" {
+		sessionStr += " " + pred
+	}
+	segments = append(segments, sessionStr)
 
+	// Weekly segment: "Weekly: 42h left → THU 10PM" or "Weekly: 42h left (🔮 WED 4PM)"
 	if data.Config.ShowWeekly {
-		weeklyStr := fmt.Sprintf("Weekly: %s", GetPercentageStyle(weeklyPercent).Render(fmt.Sprintf("%.1f%%", weeklyPercent)))
-
-		if data.OAuthData != nil && data.OAuthData.SevenDaySonnet != nil && data.OAuthData.SevenDayOpus != nil {
-			sonnetStyle := GetModelStyle("sonnet")
-			opusStyle := GetModelStyle("opus")
-			weeklyStr += fmt.Sprintf(" (%s:%.0f%% %s:%.0f%%)",
-				sonnetStyle.Render("S"), data.OAuthData.SevenDaySonnet.Utilisation,
-				opusStyle.Render("O"), data.OAuthData.SevenDayOpus.Utilisation,
-			)
+		if ws := compactWeeklySegment(data, now, whiteStyle); ws != "" {
+			segments = append(segments, ws)
 		}
-		segments = append(segments, weeklyStr)
 	}
 
+	// Burn rate: "$2.10/hr"
 	costPerHour := costBurnRate * 60.0
 	burnPercent := 0.0
 	if data.Limits.CostLimitUSD > 0 {
 		maxCostPerHour := data.Limits.CostLimitUSD / 5.0
 		if maxCostPerHour > 0 {
-			burnPercent = (costPerHour / maxCostPerHour) * 100
-			if burnPercent > 100 {
-				burnPercent = 100
-			}
+			burnPercent = min((costPerHour/maxCostPerHour)*100, 100)
 		}
 	}
 	segments = append(segments,
 		GetPercentageStyle(burnPercent).Render(fmt.Sprintf("$%.2f/hr", costPerHour)),
 	)
 
-	whiteStyle := lipgloss.NewStyle().Foreground(ColorWhite)
-	segments = append(segments,
-		whiteStyle.Render(fmt.Sprintf("Resets %s", resetTime.Local().Format("3:04 PM"))),
-	)
-
-	if pred := compactPredictionSegment(data, now, sessionPercent, costBurnRate); pred != "" {
-		segments = append(segments, pred)
-	}
-
 	line := strings.Join(segments, sep)
 
-	if alert := compactAlertSegment(sessionPercent, weeklyPercent, now, resetTime); alert != "" {
+	if alert := compactAlertSegment(sessionPercent, weeklyPercent, now, sessionResetTime); alert != "" {
 		line += sep + alert
 	}
 
@@ -1179,9 +1169,9 @@ func compactResetTime(data DashboardData, now time.Time) time.Time {
 	return data.CurrentSession.EndTime
 }
 
-// compactPredictionSegment returns a colored prediction string like "🔮 ~3:04 PM",
-// or empty string if prediction is not applicable.
-func compactPredictionSegment(data DashboardData, now time.Time, sessionPercent, costBurnRate float64) string {
+// compactSessionPrediction returns a parenthetical session cost prediction like "(🔮 ~2:15PM)"
+// or empty string if not applicable.
+func compactSessionPrediction(data DashboardData, now time.Time, sessionPercent, costBurnRate float64) string {
 	if costBurnRate <= 0 || !data.CurrentSession.IsActive {
 		return ""
 	}
@@ -1213,7 +1203,107 @@ func compactPredictionSegment(data DashboardData, now time.Time, sessionPercent,
 	default:
 		predStyle = lipgloss.NewStyle().Foreground(ColorSuccess)
 	}
-	return predStyle.Render(fmt.Sprintf("🔮 ~%s", costDepletion.Local().Format("3:04 PM")))
+	return predStyle.Render(fmt.Sprintf("(🔮 ~%s)", formatCompactTime(costDepletion)))
+}
+
+// compactWeeklySegment builds the weekly segment.
+// Shows "Weekly: 62% S:42h left → THU 10PM" or "Weekly: 62% S:42h left (🔮 WED 4PM)".
+func compactWeeklySegment(data DashboardData, now time.Time, whiteStyle lipgloss.Style) string {
+	weeklyPercent := compactWeeklyPercent(data)
+
+	// Start with overall weekly percentage
+	weeklyStr := fmt.Sprintf("Weekly: %s",
+		GetPercentageStyle(weeklyPercent).Render(fmt.Sprintf("%.0f%%", weeklyPercent)),
+	)
+
+	// Add Sonnet hours remaining if available
+	if sonnetHours := compactSonnetHoursRemaining(data); sonnetHours >= 0 {
+		sonnetStyle := GetModelStyle("sonnet")
+		weeklyStr += " " + sonnetStyle.Render(fmt.Sprintf("S:%s left", formatHoursRemaining(sonnetHours)))
+	}
+
+	// Weekly prediction or reset time (OAuth only)
+	if data.OAuthData != nil {
+		prediction := analysis.PredictWeeklyDepletion(data.OAuthData, 0, 0, now)
+
+		if prediction.WillHitLimit && !prediction.DepletionTime.IsZero() {
+			timeUntil := prediction.DepletionTime.Sub(now)
+			var predStyle lipgloss.Style
+			switch {
+			case timeUntil <= 12*time.Hour:
+				predStyle = lipgloss.NewStyle().Foreground(ColorDanger)
+			default:
+				predStyle = lipgloss.NewStyle().Foreground(ColorPrimary)
+			}
+			weeklyStr += " " + predStyle.Render(fmt.Sprintf("(🔮 %s)", formatCompactDayTime(prediction.DepletionTime)))
+			return weeklyStr
+		}
+
+		// Weekly is fine — show reset time
+		if !prediction.ResetTime.IsZero() {
+			weeklyStr += " " + whiteStyle.Render("→ "+formatCompactDayTime(prediction.ResetTime))
+			return weeklyStr
+		}
+	}
+
+	return weeklyStr
+}
+
+// compactSonnetHoursRemaining returns estimated Sonnet hours remaining in the weekly limit.
+// Returns -1 if Sonnet hours data is not available.
+func compactSonnetHoursRemaining(data DashboardData) float64 {
+	limits := models.GetWeeklyLimits(strings.ToLower(data.Limits.PlanName))
+	if limits.SonnetHours <= 0 {
+		return -1
+	}
+
+	if data.OAuthData != nil && data.OAuthData.SevenDaySonnet != nil {
+		used := limits.SonnetHours * (data.OAuthData.SevenDaySonnet.Utilisation / 100)
+		return max(limits.SonnetHours-used, 0)
+	}
+
+	// JSONL fallback
+	if data.WeeklyUsage.SonnetLimit > 0 {
+		return max(data.WeeklyUsage.SonnetLimit-data.WeeklyUsage.SonnetHours, 0)
+	}
+
+	return -1
+}
+
+// formatHoursRemaining formats hours as "42h", "4.5h", "45m", or "<1m".
+func formatHoursRemaining(hours float64) string {
+	if hours < 1.0/60.0 {
+		return "<1m"
+	}
+	if hours < 1 {
+		return fmt.Sprintf("%dm", int(hours*60))
+	}
+	if hours >= 10 {
+		return fmt.Sprintf("%.0fh", hours)
+	}
+	s := fmt.Sprintf("%.1f", hours)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s + "h"
+}
+
+// formatCompactTime formats a time as "5PM" or "2:15PM".
+func formatCompactTime(t time.Time) string {
+	local := t.Local()
+	if local.Minute() == 0 {
+		return local.Format("3PM")
+	}
+	return local.Format("3:04PM")
+}
+
+// formatCompactDayTime formats a time as "WED 4PM" or "WED 4:30PM".
+func formatCompactDayTime(t time.Time) string {
+	local := t.Local()
+	day := strings.ToUpper(local.Format("Mon"))
+	if local.Minute() == 0 {
+		return fmt.Sprintf("%s %s", day, local.Format("3PM"))
+	}
+	return fmt.Sprintf("%s %s", day, local.Format("3:04PM"))
 }
 
 // compactAlertSegment returns the highest-severity alert string, or empty string.
